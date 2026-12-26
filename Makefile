@@ -1,4 +1,4 @@
-.PHONY: setup check build switch apps apps-check plugins brewfile fmt update
+.PHONY: setup check build switch apps apps-check plugins nvim-update brewfile fmt update
 .DEFAULT_GOAL := check
 
 NIX := nix --extra-experimental-features 'nix-command flakes'
@@ -33,6 +33,9 @@ apps-check: brewfile
 
 plugins:
 	/bin/bash scripts/plugins.sh
+
+nvim-update:
+	$(NIX) run $(NIX_FLAGS) .#nvim-update
 
 fmt:
 	rg --files -g '*.nix' -0 | xargs -0 $(NIX) fmt $(NIX_FLAGS) --
