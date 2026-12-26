@@ -40,6 +40,7 @@ Run the commands below from this repository's folder. Use `make`, which supplies
 | `make apps` | Install missing Brew apps without changing system settings |
 | `make apps-check` | Check whether Brew apps are installed |
 | `make plugins` | Clone Neovim config if needed and install missing editor plugins |
+| `make nvim-update` | Fast-forward the current Neovim branch and restore its pinned plugins via Nix |
 | `make brewfile` | Generate a local `Brewfile` from the app list |
 | `make fmt` | Format Nix files; requires `rg` from ripgrep |
 | `make update` | Update Nix dependencies in `flake.lock` |
@@ -92,18 +93,20 @@ New apps can create configs normally. To include one in this setup, copy its con
 
 `make setup` and `make plugins` clone Neovim config into `~/.config/nvim`, or `$XDG_CONFIG_HOME/nvim` when set. An existing plain config folder receives only `.git`: its files, edits, and deletions are preserved. Existing clones keep their branch and remotes. Repeated setup keeps local changes and installed plugin versions. The current Neovim config uses a temporary copy of `lazy-lock.json` during setup so local plugin versions cannot overwrite the pins. Older configs can still rewrite the lockfile. `make switch` does not manage Neovim.
 
-After pulling changes in the Neovim checkout, use `:Lazy restore` to apply the checked-in plugin versions. Restart Neovim after it finishes. `make plugins` only installs missing plugins and always targets the `nvim` app, even if your shell selects a different `NVIM_APPNAME`.
+Run `make nvim-update` from macbook-nix to update only Neovim. The Nix app checks that the checkout has a branch and no local changes, fetches that branch from `origin`, and fast-forwards it. It restores mismatched plugins from `lazy-lock.json`, verifies the revisions and starts a fresh Neovim process for parser installation. Restart your open sessions afterwards. Both this command and `make plugins` target the `nvim` app even if your shell sets a different `NVIM_APPNAME`.
+
+If a download fails, the checkout may already have advanced. Rerun `make nvim-update` to finish restoring the pins. The command leaves divergent branches for you to reconcile. It does not run `make switch`, update Vim or tmux, or remove unused plugins.
 
 Edit, commit, and push directly in that checkout. Replace `path/to/file` with the file you changed:
 
 ```sh
 cd "${XDG_CONFIG_HOME:-$HOME/.config}/nvim"
 git add path/to/file
-git commit -m "Update Neovim config"
+git commit -m "fix(nvim): adjust editor settings"
 git push
 ```
 
-Update manually with `git pull --ff-only` in the same folder. Initial cloning uses HTTPS; new or adopted checkouts store an HTTPS fetch URL and an SSH push URL. Use your normal GitHub SSH authentication for pushes.
+For a manual update, use `git pull --ff-only` in the same folder, run `:Lazy restore` and restart Neovim. Initial cloning uses HTTPS. New or adopted checkouts store an HTTPS fetch URL and an SSH push URL. Use your normal GitHub SSH authentication for pushes.
 
 ## Finish manually
 

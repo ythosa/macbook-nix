@@ -123,14 +123,43 @@ install_tmux_plugins() (
 )
 
 install_nvim_plugins() {
-  local config_home=$1 data_home=$2
+  local config_home=$1 data_home=$2 action=${3:-install} install=1
+  # Restore plugin code before loading it in a fresh process to install parsers.
+  if [[ "$action" == restore ]]; then install=0; fi
   # Always install into the checkout above, even with an alternate NVIM_APPNAME.
-  NVIM_APPNAME=nvim MACBOOK_NIX_NVIM_INSTALL=1 \
+  MACBOOK_NIX_NVIM_SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/nvim-plugins.lua" \
+  NVIM_APPNAME=nvim MACBOOK_NIX_NVIM_INSTALL="$install" MACBOOK_NIX_NVIM_ACTION="$action" \
     XDG_CONFIG_HOME="$config_home" XDG_DATA_HOME="$data_home" \
     nvim --headless -i NONE -u "$config_home/nvim/init.lua" \
-    -c 'lua local ok, err = pcall(function() require("lazy").install({wait=true,show=false,clear=false,lockfile=true}); assert(vim.v.errmsg == "" and not require("lazy.manage.checker").has_errors(), "Neovim plugin installation failed: " .. vim.v.errmsg) end); if not ok then vim.api.nvim_err_writeln(tostring(err)); vim.cmd("cquit 1") end' \
+    -c 'lua local ok, err = pcall(dofile, vim.env.MACBOOK_NIX_NVIM_SCRIPT); if not ok then vim.api.nvim_err_writeln(tostring(err)); vim.cmd("cquit 1") end' \
     -c qall
 }
+
+update_nvim() (
+  local user_home=$1 config_home data_home checkout branch changes
+  config_home=${XDG_CONFIG_HOME:-$user_home/.config}
+  data_home=${XDG_DATA_HOME:-$user_home/.local/share}
+  checkout="$config_home/nvim"
+  if [[ $(id -u) == 0 || ! -e "$checkout/.git" ]]; then
+    echo 'Run make plugins as your normal user before updating Neovim.' >&2
+    return 1
+  fi
+  export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+  ensure_nvim_config "$config_home"
+  branch=$(git -C "$checkout" symbolic-ref --quiet --short HEAD) || {
+    echo "Select a branch before updating Neovim: $checkout" >&2
+    return 1
+  }
+  changes=$(git -C "$checkout" status --porcelain --untracked-files=normal)
+  if [[ -n "$changes" ]]; then
+    echo "Neovim has local changes. Commit or stash them before updating: $checkout" >&2
+    return 1
+  fi
+  git -C "$checkout" fetch --no-tags --no-recurse-submodules origin "refs/heads/$branch"
+  git -C "$checkout" merge --ff-only FETCH_HEAD
+  install_nvim_plugins "$config_home" "$data_home" restore
+  install_nvim_plugins "$config_home" "$data_home" update-parsers
+)
 
 setup_plugins() (
   local user_home=$1 plugin_username config_home
