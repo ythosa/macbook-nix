@@ -16,6 +16,7 @@ in
       "dumkin/tap"
       "incu6us/tap"
       "nikitabobko/tap"
+      "stablyai/orca"
       "theboredteam/boring-notch"
     ];
     enableZshIntegration = false; # Home Manager initializes the user's shell.
@@ -43,7 +44,9 @@ in
       "cmake"
       "curl"
       "eza"
+      "gh"
       "git"
+      "glab"
       "ncdu"
       "neovim"
       "nushell"
@@ -67,6 +70,7 @@ in
       # Network
       "awscli"
       "fprobe"
+      "grpcurl"
       "iperf3"
       "nginx"
       "telnet"
@@ -86,6 +90,7 @@ in
       "act"
       "colima"
       "docker"
+      "docker-buildx"
       "docker-compose"
       "docker-credential-helper"
       "lima"
@@ -93,10 +98,15 @@ in
       "qemu"
       # Languages
       "black"
+      "delve"
       "dotnet"
       "eslint"
       "eslint_d"
       "go"
+      "gofumpt"
+      "goimports"
+      "golangci-lint"
+      "gopls"
       "incu6us/tap/goimports-reviser"
       "lua"
       "lua-language-server"
@@ -111,19 +121,27 @@ in
       "rocq"
       "ruff"
       "stylua"
+      "tree-sitter-cli"
       "typescript"
       "uv"
       "virtualenv"
     ];
 
+    masApps = {
+      Amphetamine = 937984704;
+    };
+
     casks = ctf.casks ++ [
       # Desktop
+      "chatgpt"
       "claude"
       "firefox"
       "foobar2000"
+      "google-chrome"
       "insta360-link-controller"
       "nikitabobko/tap/aerospace"
       "obsidian"
+      "openlogi"
       "rectangle"
       "rode-central"
       "spotify"
@@ -144,6 +162,7 @@ in
       "postman"
       "redis-insight"
       "sfm"
+      "stablyai/orca/orca"
       "temurin"
       "visual-studio-code"
       # Fonts

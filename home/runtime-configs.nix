@@ -30,6 +30,8 @@ let
 in
 {
   home.file = {
+    ".docker/cli-plugins/docker-buildx".source =
+      config.lib.file.mkOutOfStoreSymlink "${osConfig.homebrew.prefix}/opt/docker-buildx/bin/docker-buildx";
     ".docker/cli-plugins/docker-compose".source =
       config.lib.file.mkOutOfStoreSymlink "${osConfig.homebrew.prefix}/opt/docker-compose/bin/docker-compose";
     ".clang-format".source = ../.config/clang-format/config.yaml;

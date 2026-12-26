@@ -4,6 +4,8 @@
   system.defaults = {
     NSGlobalDomain = {
       AppleInterfaceStyle = "Dark";
+      InitialKeyRepeat = 15;
+      KeyRepeat = 2;
       NSAutomaticCapitalizationEnabled = true;
       NSAutomaticPeriodSubstitutionEnabled = true;
       NSAutomaticWindowAnimationsEnabled = false;
@@ -54,7 +56,7 @@
           "ru-RU"
         ];
         AppleLocale = "en_RU";
-        "com.apple.mouse.scaling" = 2.0;
+        "com.apple.mouse.scaling" = 1.0;
         NSScrollViewRubberbanding = false;
         NSWindowResizeTime = ".001";
         QLPanelAnimationDuration = 0.0;
@@ -63,7 +65,7 @@
         NSBrowserColumnAnimationSpeedMultiplier = 0.0;
       };
       "com.apple.dock" = {
-        tilesize = 50.0;
+        tilesize = 62.0;
         largesize = 60.0;
         springboard-show-duration = 0.0;
         springboard-hide-duration = 0.0;
