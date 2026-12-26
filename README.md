@@ -90,7 +90,9 @@ Linked files are read-only. Setup moves replaced files into unique adjacent back
 
 New apps can create configs normally. To include one in this setup, copy its config into `.config/APP/`, add an installation rule in `home/runtime-configs.nix`, and add the new file to Git. Keep caches, history, keys, and app data out of the repository.
 
-`make setup` and `make plugins` clone Neovim config into `~/.config/nvim`, or `$XDG_CONFIG_HOME/nvim` when set. An existing plain config folder receives only `.git`: its files, edits, and deletions are preserved. Existing clones keep their branch and remotes. Repeated setup does not pull or reset local changes; normal plugin installation can update `lazy-lock.json`. `make switch` does not manage Neovim.
+`make setup` and `make plugins` clone Neovim config into `~/.config/nvim`, or `$XDG_CONFIG_HOME/nvim` when set. An existing plain config folder receives only `.git`: its files, edits, and deletions are preserved. Existing clones keep their branch and remotes. Repeated setup keeps local changes and installed plugin versions. The current Neovim config uses a temporary copy of `lazy-lock.json` during setup so local plugin versions cannot overwrite the pins. Older configs can still rewrite the lockfile. `make switch` does not manage Neovim.
+
+After pulling changes in the Neovim checkout, use `:Lazy restore` to apply the checked-in plugin versions. Restart Neovim after it finishes. `make plugins` only installs missing plugins and always targets the `nvim` app, even if your shell selects a different `NVIM_APPNAME`.
 
 Edit, commit, and push directly in that checkout. Replace `path/to/file` with the file you changed:
 

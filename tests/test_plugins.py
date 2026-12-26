@@ -148,6 +148,27 @@ class PluginSetupTests(unittest.TestCase):
         self.assertIn('.install({wait=true,show=false,clear=false,lockfile=true})', log)
         self.assertNotIn('.sync(', log)
 
+    @unittest.skipUnless(shutil.which('nvim'), 'Neovim is not installed yet')
+    def test_nvim_setup_uses_the_canonical_app_and_an_install_only_process(self):
+        config = self.root / 'config/nvim'
+        config.mkdir(parents=True)
+        (config / 'init.lua').write_text("""
+assert(vim.fn.stdpath("config") == vim.env.XDG_CONFIG_HOME .. "/nvim")
+assert(vim.fn.stdpath("data") == vim.env.XDG_DATA_HOME .. "/nvim")
+assert(vim.env.MACBOOK_NIX_NVIM_INSTALL == "1")
+assert(vim.o.shadafile == "NONE")
+package.preload["lazy"] = function()
+  return {install = function(opts) assert(opts.lockfile and opts.wait) end}
+end
+package.preload["lazy.manage.checker"] = function()
+  return {has_errors = function() return false end}
+end
+""")
+        self.env.update(NVIM_APPNAME='other-editor', XDG_STATE_HOME=str(self.root / 'state'),
+                        XDG_CACHE_HOME=str(self.root / 'cache'))
+        result = self.run_function('install_nvim_plugins', config.parent, self.root / 'data')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_nvim_config_is_cloned_as_a_real_checkout(self):
         upstream = self.nvim_repository()
         config_home = self.user / 'config'

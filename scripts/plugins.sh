@@ -124,8 +124,10 @@ install_tmux_plugins() (
 
 install_nvim_plugins() {
   local config_home=$1 data_home=$2
-  XDG_CONFIG_HOME="$config_home" XDG_DATA_HOME="$data_home" \
-    nvim --headless -u "$config_home/nvim/init.lua" \
+  # Always install into the checkout above, even with an alternate NVIM_APPNAME.
+  NVIM_APPNAME=nvim MACBOOK_NIX_NVIM_INSTALL=1 \
+    XDG_CONFIG_HOME="$config_home" XDG_DATA_HOME="$data_home" \
+    nvim --headless -i NONE -u "$config_home/nvim/init.lua" \
     -c 'lua local ok, err = pcall(function() require("lazy").install({wait=true,show=false,clear=false,lockfile=true}); assert(vim.v.errmsg == "" and not require("lazy.manage.checker").has_errors(), "Neovim plugin installation failed: " .. vim.v.errmsg) end); if not ok then vim.api.nvim_err_writeln(tostring(err)); vim.cmd("cquit 1") end' \
     -c qall
 }
