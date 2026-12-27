@@ -251,6 +251,97 @@ class PluginSetupTests(unittest.TestCase):
         self.assertEqual(self.lockfile.read_text(), self.pins)
 
     @unittest.skipUnless(shutil.which('nvim'), 'Neovim is not installed yet')
+    def test_nvim_retries_when_first_install_is_interrupted(self):
+        self.nvim_profile()
+
+        for stage in ('INTERRUPT_INIT', 'INTERRUPT'):
+            with self.subTest(stage=stage):
+                self.data = self.root / stage
+                head = self.data / 'nvim/lazy/example/HEAD'
+                self.env['FAIL_CHECKOUT'] = '1'
+                self.env[stage] = '1'
+
+                interrupted = self.install_nvim()
+
+                self.assertNotEqual(interrupted.returncode, 0)
+                self.assertIn('interrupted', interrupted.stderr)
+                self.assertEqual(head.read_text().strip(), 'wrong')
+
+                del self.env[stage]
+                del self.env['FAIL_CHECKOUT']
+
+                retried = self.install_nvim()
+
+                self.assertEqual(retried.returncode, 0, retried.stderr)
+                self.assertEqual(head.read_text().strip(), 'wanted')
+                self.assertEqual(self.lockfile.read_text(), self.pins)
+
+    @unittest.skipUnless(shutil.which('nvim'), 'Neovim is not installed yet')
+    def test_nvim_keeps_a_revision_selected_after_interrupted_startup(self):
+        self.nvim_profile()
+        self.env.update(FAIL_CHECKOUT='1', INTERRUPT_INIT='1')
+
+        interrupted = self.install_nvim()
+
+        self.assertNotEqual(interrupted.returncode, 0)
+        self.assertIn('startup interrupted', interrupted.stderr)
+
+        del self.env['FAIL_CHECKOUT']
+        del self.env['INTERRUPT_INIT']
+        self.plugin_head.write_text('local commit')
+
+        retried = self.install_nvim()
+
+        self.assertEqual(retried.returncode, 0, retried.stderr)
+        self.assertEqual(self.plugin_head.read_text(), 'local commit')
+        self.assertNotIn('restore', self.log.read_text())
+
+    @unittest.skipUnless(shutil.which('nvim'), 'Neovim is not installed yet')
+    def test_nvim_leaves_no_pending_checkout_for_a_disabled_plugin(self):
+        self.nvim_profile()
+        self.lockfile.write_text('{"example":{"commit":"wanted"},"disabled":{"commit":"old"}}')
+
+        result = self.install_nvim()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(list(self.plugin_head.parent.parent.iterdir()), [self.plugin_head.parent])
+
+    @unittest.skipUnless(shutil.which('nvim'), 'Neovim is not installed yet')
+    def test_nvim_keeps_pending_checkouts_separate_per_data_directory(self):
+        self.nvim_profile()
+        self.env['FAIL_CHECKOUT'] = '1'
+
+        failed = self.install_nvim()
+
+        self.assertNotEqual(failed.returncode, 0)
+
+        del self.env['FAIL_CHECKOUT']
+
+        other = self.run_function('install_nvim_plugins', self.config.parent, self.root / 'other')
+
+        self.assertEqual(other.returncode, 0, other.stderr)
+        self.assertEqual(self.plugin_head.read_text().strip(), 'wrong')
+
+        retried = self.install_nvim()
+
+        self.assertEqual(retried.returncode, 0, retried.stderr)
+        self.assertEqual(self.plugin_head.read_text().strip(), 'wanted')
+
+    @unittest.skipUnless(shutil.which('nvim'), 'Neovim is not installed yet')
+    def test_nvim_resumes_a_checkout_started_by_the_previous_installer(self):
+        self.nvim_profile()
+        marker = self.plugin_head.parent / '.git/macbook-nix-pending'
+        marker.parent.mkdir(parents=True)
+        marker.write_text('wrong\n')
+        self.plugin_head.write_text('wrong\n')
+
+        result = self.install_nvim()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.plugin_head.read_text().strip(), 'wanted')
+        self.assertFalse(marker.exists())
+
+    @unittest.skipUnless(shutil.which('nvim'), 'Neovim is not installed yet')
     def test_nvim_restore_refuses_foreign_plugin_origin(self):
         self.nvim_profile()
         self.plugin_head.parent.mkdir(parents=True)
@@ -274,6 +365,24 @@ class PluginSetupTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('parser installation failed', result.stderr)
         self.assertEqual(self.log.read_text().splitlines(), ['update parsers'])
+        self.assertEqual(self.lockfile.read_text(), self.pins)
+
+    @unittest.skipUnless(shutil.which('nvim'), 'Neovim is not installed yet')
+    def test_nvim_requires_parser_command_only_for_explicit_updates(self):
+        self.nvim_profile()
+
+        with (self.config / 'init.lua').open('a') as init:
+            init.write('vim.api.nvim_del_user_command("TSInstallConfigured")\n')
+
+        installed = self.install_nvim()
+
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+        self.assertEqual(self.log.read_text().splitlines(), ['install'])
+
+        updated = self.install_nvim('update-parsers')
+
+        self.assertNotEqual(updated.returncode, 0)
+        self.assertIn('TSInstallConfigured', updated.stderr)
         self.assertEqual(self.lockfile.read_text(), self.pins)
 
     @unittest.skipUnless(shutil.which('nvim'), 'Neovim is not installed yet')
