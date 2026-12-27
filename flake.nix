@@ -54,6 +54,7 @@
       darwinConfigurations = {
         inherit macbook;
       };
+
       apps.aarch64-darwin.nvim-update = {
         type = "app";
         program = toString (
@@ -64,6 +65,7 @@
         );
         meta.description = "Fast-forward the editable Neovim checkout and restore pinned plugins";
       };
+
       checks.aarch64-darwin = {
         macbook = macbook.config.system.build.toplevel;
       };

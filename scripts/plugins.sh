@@ -122,49 +122,52 @@ install_tmux_plugins() (
   TMUX="$plugin_socket_dir/socket,0,0" "$user_home/.tmux/plugins/tpm/bin/install_plugins"
 )
 
-install_nvim_plugins() {
-  local config_home=$1 data_home=$2 action=${3:-install} install=1
-  # Restore plugin code before loading it in a fresh process to install parsers.
-  if [[ "$action" == restore ]]; then install=0; fi
-  # Always install into the checkout above, even with an alternate NVIM_APPNAME.
-  MACBOOK_NIX_NVIM_SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/nvim-plugins.lua" \
-  NVIM_APPNAME=nvim MACBOOK_NIX_NVIM_INSTALL="$install" MACBOOK_NIX_NVIM_ACTION="$action" \
-    XDG_CONFIG_HOME="$config_home" XDG_DATA_HOME="$data_home" \
-    nvim --headless -i NONE -u "$config_home/nvim/init.lua" \
-    --cmd 'lua _G.macbook_nix_plugins = dofile(vim.env.MACBOOK_NIX_NVIM_SCRIPT)' \
-    -c 'lua local ok, err = pcall(_G.macbook_nix_plugins); if not ok then vim.api.nvim_err_writeln(tostring(err)); vim.cmd("cquit 1") end' \
-    -c qall
-}
+install_nvim_plugins() (
+  local config_home=$1 data_home=$2 action=${3:-install} scripts
+  scripts=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+
+  export NVIM_APPNAME=nvim XDG_CONFIG_HOME="$config_home" XDG_DATA_HOME="$data_home"
+  nvim --headless -i NONE -l "$scripts/nvim-plugins.lua" "$action"
+)
 
 update_nvim() (
   local user_home=$1 config_home data_home checkout branch changes target commit
   config_home=${XDG_CONFIG_HOME:-$user_home/.config}
   data_home=${XDG_DATA_HOME:-$user_home/.local/share}
   checkout="$config_home/nvim"
+
   if [[ $(id -u) == 0 || ! -e "$checkout/.git" ]]; then
     echo 'Run make plugins as your normal user before updating Neovim.' >&2
     return 1
   fi
+
   export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
   ensure_nvim_config "$config_home"
+
   branch=$(git -C "$checkout" symbolic-ref --quiet --short HEAD) || {
     echo "Select a branch before updating Neovim: $checkout" >&2
     return 1
   }
+
   changes=$(git -C "$checkout" status --porcelain --untracked-files=normal)
   if [[ -n "$changes" ]]; then
     echo "Neovim has local changes. Commit or stash them before updating: $checkout" >&2
     return 1
   fi
+
   # FETCH_HEAD is shared with background fetches from other tools.
   target="refs/remotes/origin/$branch"
   git -C "$checkout" fetch --no-tags --no-recurse-submodules origin "refs/heads/$branch:$target"
   commit=$(git -C "$checkout" rev-parse --verify "$target^{commit}")
+
   if [[ $(git -C "$checkout" symbolic-ref --quiet --short HEAD) != "$branch" ]]; then
     echo "Neovim branch changed during fetch: $checkout" >&2
     return 1
   fi
+
   git -C "$checkout" merge --ff-only --no-overwrite-ignore "$commit"
+
+  # Install parsers in a fresh process with the restored plugin code.
   install_nvim_plugins "$config_home" "$data_home" restore
   install_nvim_plugins "$config_home" "$data_home" update-parsers
 )

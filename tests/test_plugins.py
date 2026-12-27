@@ -1,12 +1,11 @@
 """Plugin bootstrap tests use isolated fixtures and mock commands, never HOME."""
 
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import unittest
-
+from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'scripts/plugins.sh'
 
@@ -15,14 +14,20 @@ class PluginSetupTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='macbook-nix-plugins-')
         self.addCleanup(self.temp.cleanup)
+
         self.root = Path(self.temp.name)
         self.commands = self.root / 'bin'
         self.commands.mkdir()
         self.log = self.root / 'commands.log'
         self.user = self.root / 'account'
         self.user.mkdir()
-        self.env = dict(os.environ, PATH=str(self.commands) + ':' + os.environ['PATH'],
-                        PLUGIN_TEST_LOG=str(self.log), NVIM_LOG_FILE=str(self.root / 'nvim.log'))
+
+        self.env = dict(
+            os.environ,
+            PATH=str(self.commands) + ':' + os.environ['PATH'],
+            PLUGIN_TEST_LOG=str(self.log),
+            NVIM_LOG_FILE=str(self.root / 'nvim.log'),
+        )
 
     def command(self, name, body):
         path = self.commands / name
@@ -31,9 +36,21 @@ class PluginSetupTests(unittest.TestCase):
 
     def run_function(self, name, *arguments):
         # HOME is inherited unchanged. Functions receive an explicit fixture path.
-        return subprocess.run(['/bin/bash', '-c', 'source "$1"; shift; "$@"',
-                               'plugins-test', str(SCRIPT), name, *map(str, arguments)],
-                              env=self.env, text=True, capture_output=True)
+        return subprocess.run(
+            [
+                '/bin/bash',
+                '-c',
+                'source "$1"; shift; "$@"',
+                'plugins-test',
+                str(SCRIPT),
+                name,
+                *map(str, arguments),
+            ],
+            env=self.env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
 
     def git_mock(self, failure=False):
         self.command('git', 'printf "%s\\n" "$*" >> "$PLUGIN_TEST_LOG"\n' +
@@ -136,57 +153,186 @@ class PluginSetupTests(unittest.TestCase):
         self.assertIn('kill-server', log)
 
     def test_nvim_honors_xdg_and_does_not_sync_or_update(self):
-        self.command('nvim', 'printf "CONFIG=%s\\nDATA=%s\\nACTION=%s\\n" '
-                            '"$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$MACBOOK_NIX_NVIM_ACTION" >> "$PLUGIN_TEST_LOG"')
         config, data = self.root / 'config', self.root / 'data'
+        self.command(
+            'nvim',
+            'printf "%s\\n" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "${@: -1}" >> "$PLUGIN_TEST_LOG"',
+        )
+
         result = self.run_function('install_nvim_plugins', config, data)
+
         self.assertEqual(result.returncode, 0, result.stderr)
-        log = self.log.read_text()
-        self.assertIn('CONFIG=' + str(config), log)
-        self.assertIn('DATA=' + str(data), log)
-        self.assertIn('ACTION=install', log)
+        self.assertEqual(self.log.read_text().splitlines(), [str(config), str(data), 'install'])
+
+    def nvim_profile(self):
+        self.config = self.root / 'config/nvim'
+        self.data = self.root / 'data'
+        self.plugin_head = self.data / 'nvim/lazy/example/HEAD'
+        self.lockfile = self.config / 'lazy-lock.json'
+        self.pins = '{"example":{"commit":"wanted"}}'
+
+        self.env.update(
+            NVIM_APPNAME='other-editor',
+            XDG_STATE_HOME=str(self.root / 'state'),
+            XDG_CACHE_HOME=str(self.root / 'cache'),
+        )
+
+        self.config.mkdir(parents=True)
+        self.lockfile.write_text(self.pins)
+        shutil.copyfile(Path(__file__).parent / 'fixtures/nvim.lua', self.config / 'init.lua')
+
+    def install_nvim(self, action='install'):
+        return self.run_function('install_nvim_plugins', self.config.parent, self.data, action)
 
     @unittest.skipUnless(shutil.which('nvim'), 'Neovim is not installed yet')
-    def test_nvim_setup_uses_the_canonical_app_and_an_install_only_process(self):
-        config = self.root / 'config/nvim'
-        config.mkdir(parents=True)
-        (config / 'init.lua').write_text("""
-assert(vim.fn.stdpath("config") == vim.env.XDG_CONFIG_HOME .. "/nvim")
-assert(vim.fn.stdpath("data") == vim.env.XDG_DATA_HOME .. "/nvim")
-assert(vim.env.MACBOOK_NIX_NVIM_INSTALL == "1")
-assert(vim.o.shadafile == "NONE")
-package.preload["lazy"] = function()
-  return {install = function(opts) assert(opts.lockfile and opts.wait and not opts.show and not opts.clear) end}
-end
-package.preload["lazy.manage.checker"] = function()
-  return {has_errors = function() return false end}
-end
-""")
-        self.env.update(NVIM_APPNAME='other-editor', XDG_STATE_HOME=str(self.root / 'state'),
-                        XDG_CACHE_HOME=str(self.root / 'cache'))
-        result = self.run_function('install_nvim_plugins', config.parent, self.root / 'data')
+    def test_nvim_setup_keeps_existing_revisions_and_runs_only_install(self):
+        self.nvim_profile()
+        self.plugin_head.parent.mkdir(parents=True)
+        self.plugin_head.write_text('local commit')
+
+        result = self.install_nvim()
+
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.log.read_text().splitlines(), ['install', 'install parsers'])
+        self.assertEqual(self.plugin_head.read_text(), 'local commit')
+        self.assertEqual(self.lockfile.read_text(), self.pins)
+
+    @unittest.skipUnless(shutil.which('nvim'), 'Neovim is not installed yet')
+    def test_nvim_retries_incomplete_checkout_and_protects_older_configs(self):
+        self.nvim_profile()
+        self.env['FAIL_CHECKOUT'] = '1'
+
+        failed = self.install_nvim()
+
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn('differ from lazy-lock.json: example', failed.stderr)
+        self.assertEqual(self.plugin_head.read_text().strip(), 'wrong')
+        self.assertEqual(self.lockfile.read_text(), self.pins)
+
+        del self.env['FAIL_CHECKOUT']
+        self.env['INTERRUPT'] = '1'
+
+        interrupted = self.install_nvim()
+
+        self.assertNotEqual(interrupted.returncode, 0)
+        self.assertIn('restore interrupted', interrupted.stderr)
+        self.assertEqual(self.lockfile.read_text(), self.pins)
+
+        del self.env['INTERRUPT']
+
+        retried = self.install_nvim()
+
+        self.assertEqual(retried.returncode, 0, retried.stderr)
+        self.assertEqual(self.plugin_head.read_text().strip(), 'wanted')
+        self.assertEqual(self.lockfile.read_text(), self.pins)
+
+    @unittest.skipUnless(shutil.which('nvim'), 'Neovim is not installed yet')
+    def test_nvim_retry_preserves_a_manual_checkout_until_explicit_restore(self):
+        self.nvim_profile()
+        self.env['FAIL_CHECKOUT'] = '1'
+
+        failed = self.install_nvim()
+
+        self.assertNotEqual(failed.returncode, 0)
+
+        del self.env['FAIL_CHECKOUT']
+        self.plugin_head.write_text('local commit')
+
+        installed = self.install_nvim()
+
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+        self.assertEqual(self.plugin_head.read_text(), 'local commit')
+
+        restored = self.install_nvim('restore')
+
+        self.assertEqual(restored.returncode, 0, restored.stderr)
+        self.assertEqual(self.plugin_head.read_text().strip(), 'wanted')
+        self.assertEqual(self.log.read_text().splitlines()[-1], 'restore')
+        self.assertEqual(self.lockfile.read_text(), self.pins)
+
+    @unittest.skipUnless(shutil.which('nvim'), 'Neovim is not installed yet')
+    def test_nvim_restore_refuses_foreign_plugin_origin(self):
+        self.nvim_profile()
+        self.plugin_head.parent.mkdir(parents=True)
+        self.plugin_head.write_text('local commit')
+        self.env['PLUGIN_ORIGIN'] = 'https://example.invalid/another-plugin'
+
+        result = self.install_nvim('restore')
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Unexpected plugin origin: example', result.stderr)
+        self.assertEqual(self.plugin_head.read_text(), 'local commit')
+        self.assertFalse(self.log.exists())
+
+    @unittest.skipUnless(shutil.which('nvim'), 'Neovim is not installed yet')
+    def test_nvim_parser_update_propagates_download_errors(self):
+        self.nvim_profile()
+        self.env['FAIL_PARSERS'] = '1'
+
+        result = self.install_nvim('update-parsers')
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('parser installation failed', result.stderr)
+        self.assertEqual(self.log.read_text().splitlines(), ['update parsers'])
+        self.assertEqual(self.lockfile.read_text(), self.pins)
+
+    @unittest.skipUnless(shutil.which('nvim'), 'Neovim is not installed yet')
+    def test_real_nvim_reports_a_missing_plugin_manager_as_failure(self):
+        self.nvim_profile()
+        (self.config / 'init.lua').write_text('error("simulated bootstrap failure")\n')
+
+        result = self.install_nvim()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('simulated bootstrap failure', result.stderr)
+
+    @unittest.skipUnless(shutil.which('nvim'), 'Neovim is not installed yet')
+    def test_real_nvim_reports_plugin_task_failure(self):
+        self.nvim_profile()
+        self.env['TASK_FAILED'] = '1'
+
+        result = self.install_nvim()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Neovim plugin installation failed', result.stderr)
+        self.assertNotIn('install parsers', self.log.read_text())
 
     def nvim_update_fixture(self):
         upstream = self.nvim_repository()
         home = self.user / 'config'
         self.env.update(XDG_CONFIG_HOME=str(home), XDG_DATA_HOME=str(self.user / 'data'))
-        self.command('nvim', 'echo "$MACBOOK_NIX_NVIM_ACTION $MACBOOK_NIX_NVIM_INSTALL" >> "$PLUGIN_TEST_LOG"')
+        self.command('nvim', 'echo "${@: -1}" >> "$PLUGIN_TEST_LOG"')
+
         self.git(upstream, 'checkout', '-b', 'feature/editor')
+
         setup = self.run_function('ensure_nvim_config', home)
         self.assertEqual(setup.returncode, 0, setup.stderr)
+
         (upstream / 'init.lua').write_text('-- new upstream version\\n')
-        self.git(upstream, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
-                 'commit', '-qam', 'Update editor')
+        self.git(
+            upstream,
+            '-c',
+            'user.name=Fixture',
+            '-c',
+            'user.email=fixture@example.invalid',
+            'commit',
+            '-qam',
+            'Update editor',
+        )
+
         return upstream, home / 'nvim'
 
     def test_nvim_update_fast_forwards_the_current_branch_before_restoring(self):
         upstream, checkout = self.nvim_update_fixture()
+
         result = self.run_function('update_nvim', self.user)
+
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.git(checkout, 'branch', '--show-current').stdout.strip(), 'feature/editor')
-        self.assertEqual(self.git(checkout, 'rev-parse', 'HEAD').stdout, self.git(upstream, 'rev-parse', 'HEAD').stdout)
-        self.assertEqual(self.log.read_text().splitlines(), ['restore 0', 'update-parsers 1'])
+        self.assertEqual(
+            self.git(checkout, 'rev-parse', 'HEAD').stdout, self.git(upstream, 'rev-parse', 'HEAD').stdout
+        )
+        self.assertEqual(self.log.read_text().splitlines(), ['restore', 'update-parsers'])
         self.assertEqual(self.git(checkout, 'status', '--porcelain').stdout, '')
 
     def test_nvim_update_preserves_local_changes_before_fetch(self):
@@ -195,8 +341,11 @@ end
         self.git(checkout, 'add', 'init.lua')
         (checkout / 'init.lua').write_text('-- unstaged\\n')
         (checkout / 'mine.lua').write_text('-- personal\\n')
+
         head = self.git(checkout, 'rev-parse', 'HEAD').stdout
+
         result = self.run_function('update_nvim', self.user)
+
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('local changes', result.stderr)
         self.assertEqual(self.git(checkout, 'rev-parse', 'HEAD').stdout, head)
@@ -213,12 +362,24 @@ end
         (checkout / '.git/info').mkdir(exist_ok=True)
         (checkout / '.git/info/exclude').write_text('lua/local.lua\n')
         self.assertEqual(self.git(checkout, 'status', '--porcelain').stdout, '')
+
         (upstream / 'lua/local.lua').write_text('-- upstream\n')
         self.git(upstream, 'add', 'lua/local.lua')
-        self.git(upstream, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
-                 'commit', '-qm', 'Add conflicting file')
+        self.git(
+            upstream,
+            '-c',
+            'user.name=Fixture',
+            '-c',
+            'user.email=fixture@example.invalid',
+            'commit',
+            '-qm',
+            'Add conflicting file',
+        )
+
         head = self.git(checkout, 'rev-parse', 'HEAD').stdout
+
         result = self.run_function('update_nvim', self.user)
+
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(local.read_text(), '-- private settings\n')
         self.assertEqual(self.git(checkout, 'rev-parse', 'HEAD').stdout, head)
@@ -227,22 +388,41 @@ end
     def test_nvim_update_ignores_fetch_head_from_another_fetch(self):
         upstream, checkout = self.nvim_update_fixture()
         self.env.update(REAL_GIT=shutil.which('git'))
-        self.command('git', '''
+        self.command(
+            'git',
+            """
 "$REAL_GIT" "$@"
+
 if [[ ${3:-} == fetch ]]; then
   "$REAL_GIT" -C "$2" rev-parse HEAD > "$2/.git/FETCH_HEAD"
-fi''')
+fi""",
+        )
+
         result = self.run_function('update_nvim', self.user)
+
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.git(checkout, 'rev-parse', 'HEAD').stdout, self.git(upstream, 'rev-parse', 'HEAD').stdout)
+        self.assertEqual(
+            self.git(checkout, 'rev-parse', 'HEAD').stdout, self.git(upstream, 'rev-parse', 'HEAD').stdout
+        )
 
     def test_nvim_update_does_not_merge_diverged_commits(self):
         _, checkout = self.nvim_update_fixture()
         (checkout / 'lua/options.lua').write_text('return {local_options = true}\\n')
-        self.git(checkout, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
-                 'commit', '-qam', 'Local preferences')
+        self.git(
+            checkout,
+            '-c',
+            'user.name=Fixture',
+            '-c',
+            'user.email=fixture@example.invalid',
+            'commit',
+            '-qam',
+            'Local preferences',
+        )
+
         head = self.git(checkout, 'rev-parse', 'HEAD').stdout
+
         result = self.run_function('update_nvim', self.user)
+
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.git(checkout, 'rev-parse', 'HEAD').stdout, head)
         self.assertEqual(self.git(checkout, 'status', '--porcelain').stdout, '')
@@ -250,94 +430,20 @@ fi''')
 
     def test_nvim_update_stops_on_failed_restore_and_can_resume(self):
         _, checkout = self.nvim_update_fixture()
-        self.command('nvim', 'echo "$MACBOOK_NIX_NVIM_ACTION" >> "$PLUGIN_TEST_LOG"; exit 5')
+        self.command('nvim', 'echo "${@: -1}" >> "$PLUGIN_TEST_LOG"; exit 5')
+
         result = self.run_function('update_nvim', self.user)
+
         self.assertEqual(result.returncode, 5)
         self.assertEqual(self.log.read_text().splitlines(), ['restore'])
         self.assertEqual(self.git(checkout, 'status', '--porcelain').stdout, '')
-        self.command('nvim', 'echo "$MACBOOK_NIX_NVIM_ACTION" >> "$PLUGIN_TEST_LOG"')
+
+        self.command('nvim', 'echo "${@: -1}" >> "$PLUGIN_TEST_LOG"')
+
         result = self.run_function('update_nvim', self.user)
+
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.log.read_text().splitlines(), ['restore', 'restore', 'update-parsers'])
-
-    @unittest.skipUnless(shutil.which('nvim'), 'Neovim is not installed yet')
-    def test_nvim_retries_only_incomplete_clones_and_protects_older_configs(self):
-        config = self.root / 'config/nvim'
-        config.mkdir(parents=True)
-        lockfile = config / 'lazy-lock.json'
-        pins = '{"new":{"commit":"wanted"},"ready":{"commit":"ready"}}'
-        lockfile.write_text(pins)
-        (config / 'init.lua').write_text("""
-local current = vim.env.CURRENT or "wrong"
-local dir = vim.fn.stdpath("data") .. "/lazy/new"
-vim.fn.mkdir(dir .. "/.git", "p")
-local options = {lockfile = vim.fn.stdpath("config") .. "/lazy-lock.json", headless = {process = true}}
-local lock = {_loaded = true}
-package.loaded["lazy.core.config"] = {options = options}
-package.loaded["lazy.manage.lock"] = lock
-local function write_actual(action)
-  vim.api.nvim_exec_autocmds("User", {pattern = action .. "Pre"})
-  assert(not options.headless.process and not lock._loaded)
-  assert(vim.json.decode(vim.fn.readfile(options.lockfile)[1]).new.commit == "wanted")
-  vim.fn.writefile({"{}"}, options.lockfile)
-  lock._loaded = true
-end
--- Older configs may install plugins during init and rewrite pins even on a failed restore.
-write_actual("LazyInstall")
-package.preload["lazy"] = function()
-  return {
-    plugins = function()
-      return {
-        {name = "new", dir = dir, _ = {cloned = vim.env.NEW_CLONE == "1"}},
-        {name = "ready", dir = "ready", _ = {}},
-      }
-    end,
-    install = function() end,
-    restore = function(opts)
-      assert(opts.wait and opts.lockfile and vim.deep_equal(opts.plugins, {"new"}))
-      write_actual("LazyRestore")
-      if vim.env.FAIL_RESTORE then error("restore interrupted") end
-      assert(not vim.env.NO_RESTORE, "existing plugin was changed")
-      current = "wanted"
-    end
-  }
-end
-package.preload["lazy.manage.git"] = function()
-  return {info = function(path) return {commit = path == dir and current or path} end}
-end
-package.preload["lazy.manage.checker"] = function()
-  return {has_errors = function() return false end}
-end
-""")
-        self.env.update(XDG_STATE_HOME=str(self.root / 'state'), XDG_CACHE_HOME=str(self.root / 'cache'))
-        args = ('install_nvim_plugins', config.parent, self.root / 'data')
-        # An existing checkout can be intentionally ahead of the pin.
-        marker = self.root / 'data/nvim/lazy/new/.git/macbook-nix-pending'
-        self.env['NO_RESTORE'] = '1'
-        self.assertEqual(self.run_function(*args).returncode, 0)
-        self.env['NEW_CLONE'] = '1'
-        failed = self.run_function(*args)
-        self.assertNotEqual(failed.returncode, 0)
-        self.assertIn('differ from lazy-lock.json: new', failed.stderr)
-        self.assertEqual(marker.read_text().strip(), 'wrong')
-        del self.env['NEW_CLONE'], self.env['NO_RESTORE']
-        self.env['FAIL_RESTORE'] = '1'
-        interrupted = self.run_function(*args)
-        self.assertNotEqual(interrupted.returncode, 0)
-        self.assertIn('restore interrupted', interrupted.stderr)
-        self.assertEqual(lockfile.read_text(), pins)
-        del self.env['FAIL_RESTORE']
-        retried = self.run_function(*args)
-        self.assertEqual(retried.returncode, 0, retried.stderr)
-        self.assertFalse(marker.exists())
-        marker.write_text('wrong\n')
-        self.env.update(CURRENT='my-commit', NO_RESTORE='1')
-        self.assertEqual(self.run_function(*args).returncode, 0)
-        self.assertFalse(marker.exists())
-        del self.env['NO_RESTORE']
-        restored = self.run_function(*args, 'restore')
-        self.assertEqual(restored.returncode, 0, restored.stderr)
-        self.assertEqual(lockfile.read_text(), pins)
 
     def test_nvim_config_is_cloned_as_a_real_checkout(self):
         upstream = self.nvim_repository()
@@ -498,25 +604,38 @@ end
         self.assertFalse(self.log.exists())
 
     def test_nvim_checkout_is_prepared_before_plugin_installation(self):
-        program = '''source "$1"
+        program = """source "$1"
 install_vim_plugins() { printf 'vim\\n'; }
 install_tmux_plugins() { printf 'tmux\\n'; }
 ensure_nvim_config() { printf 'config=%s\\n' "$1"; }
 install_nvim_plugins() { printf 'plugins=%s|%s\\n' "$1" "$2"; }
 setup_plugins "$2"
-'''
+"""
         config_home, data_home = self.root / 'config', self.root / 'data'
         env = dict(self.env, XDG_CONFIG_HOME=str(config_home), XDG_DATA_HOME=str(data_home))
-        result = subprocess.run(['/bin/bash', '-c', program, 'plugins-test', str(SCRIPT), str(self.user)],
-                                env=env, text=True, capture_output=True)
+
+        result = subprocess.run(
+            ['/bin/bash', '-c', program, 'plugins-test', str(SCRIPT), str(self.user)],
+            env=env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.splitlines(),
-                         ['config=' + str(config_home), 'vim', 'tmux',
-                          'plugins=' + str(config_home) + '|' + str(data_home)])
+        self.assertEqual(
+            result.stdout.splitlines(),
+            [
+                'config=' + str(config_home),
+                'vim',
+                'tmux',
+                'plugins=' + str(config_home) + '|' + str(data_home),
+            ],
+        )
 
     def test_public_git_overrides_are_local_and_home_is_unchanged(self):
         # Replace setup stages with assertions, so no tools or home files run.
-        program = '''source "$1"
+        program = """source "$1"
 install_vim_plugins() {
   [[ ":$PATH:" == *":/etc/profiles/per-user/$(id -un)/bin:"* ]] || exit 1
   [[ ":$PATH:" == *":$1/go/bin:"* ]] || exit 1
@@ -528,48 +647,20 @@ ensure_nvim_config() { :; }
 install_nvim_plugins() { :; }
 setup_plugins "$2"
 printf 'after=%s\\n' "${GIT_CONFIG_GLOBAL-unset}"
-'''
+"""
         env = dict(self.env)
         env.pop('GIT_CONFIG_GLOBAL', None)
-        result = subprocess.run(['/bin/bash', '-c', program, 'plugins-test', str(SCRIPT), str(self.user)],
-                                env=env, text=True, capture_output=True)
+
+        result = subprocess.run(
+            ['/bin/bash', '-c', program, 'plugins-test', str(SCRIPT), str(self.user)],
+            env=env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.splitlines(),
-                         ['/dev/null|1|0|' + os.environ['HOME'], 'after=unset'])
-
-    @unittest.skipUnless(shutil.which('nvim'), 'Neovim is not installed yet')
-    def test_real_nvim_reports_a_missing_plugin_manager_as_failure(self):
-        config = self.root / 'config/nvim'
-        config.mkdir(parents=True)
-        # Run our own fixture Lua only; do not download or execute any plugins.
-        (config / 'init.lua').write_text('error("simulated bootstrap failure")\n')
-        for name in ('state', 'cache', 'data'):
-            (self.root / name).mkdir()
-        self.env.update(XDG_STATE_HOME=str(self.root / 'state'),
-                        XDG_CACHE_HOME=str(self.root / 'cache'))
-        result = self.run_function('install_nvim_plugins', config.parent, self.root / 'data')
-        self.assertNotEqual(result.returncode, 0, result.stderr)
-        self.assertIn('simulated bootstrap failure', result.stderr)
-
-    @unittest.skipUnless(shutil.which('nvim'), 'Neovim is not installed yet')
-    def test_real_nvim_reports_plugin_task_failure(self):
-        config = self.root / 'config/nvim'
-        config.mkdir(parents=True)
-        (config / 'init.lua').write_text('''
-package.preload["lazy"] = function()
-  return {install = function(opts) assert(opts.wait and not opts.clear) end}
-end
-package.preload["lazy.manage.checker"] = function()
-  return {has_errors = function() return true end}
-end
-''')
-        for name in ('state', 'cache', 'data'):
-            (self.root / name).mkdir()
-        self.env.update(XDG_STATE_HOME=str(self.root / 'state'),
-                        XDG_CACHE_HOME=str(self.root / 'cache'))
-        result = self.run_function('install_nvim_plugins', config.parent, self.root / 'data')
-        self.assertNotEqual(result.returncode, 0, result.stderr)
-        self.assertIn('Neovim plugin installation failed', result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ['/dev/null|1|0|' + os.environ['HOME'], 'after=unset'])
 
 
 if __name__ == '__main__':
