@@ -91,11 +91,15 @@ Linked files are read-only. Setup moves replaced files into unique adjacent back
 
 New apps can create configs normally. To include one in this setup, copy its config into `.config/APP/`, add an installation rule in `home/runtime-configs.nix`, and add the new file to Git. Keep caches, history, keys, and app data out of the repository.
 
-`make setup` and `make plugins` clone Neovim config into `~/.config/nvim`, or `$XDG_CONFIG_HOME/nvim` when set. An existing plain config folder receives only `.git`. Its files, edits, and deletions are preserved. Existing clones keep their branch and remotes. Repeated setup keeps installed plugin versions and retries incomplete checkouts from the previous installation. The installer redirects Lazy writes to a temporary copy of `lazy-lock.json` before loading the config, including older versions. `make switch` does not manage Neovim.
+### Neovim
 
-Run `make nvim-update` from macbook-nix to update only Neovim. The Nix app checks that the checkout has a branch and no local changes, fetches that branch from `origin`, and fast-forwards it. It restores mismatched plugins from `lazy-lock.json`, verifies the revisions and starts a fresh Neovim process for parser installation. Restart your open sessions afterwards. Both this command and `make plugins` target the `nvim` app even if your shell sets a different `NVIM_APPNAME`.
+`make setup` and `make plugins` clone [ythosa/nvim-config](https://github.com/ythosa/nvim-config) into `${XDG_CONFIG_HOME:-$HOME/.config}/nvim`. An existing plain folder receives only `.git`. Its files, edits and deletions are preserved. Existing clones keep their branch and remotes.
 
-If a download fails, the checkout may already have advanced. Rerun `make nvim-update` to finish restoring the pins. The command leaves divergent branches for you to reconcile. It does not run `make switch`, update Vim or tmux, or remove unused plugins.
+Use `make plugins` for missing plugins. It keeps existing revisions, retries incomplete checkouts and installs missing parsers. Lazy writes to a temporary copy of `lazy-lock.json`, including on older config versions.
+
+Use `make nvim-update` to update just Neovim through Nix. It fast-forwards the current branch from `origin`, restores and verifies pinned plugin revisions, then starts a fresh process to install and update the parsers. Local changes or a divergent branch stop the update. If a download fails, rerun the same command. Restart open editor sessions when it finishes.
+
+Both commands target `nvim` even if your shell sets a different `NVIM_APPNAME`. Neither removes unused plugins. `make switch` leaves the Neovim checkout alone.
 
 Edit, commit, and push directly in that checkout. Replace `path/to/file` with the file you changed:
 
