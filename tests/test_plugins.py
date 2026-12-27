@@ -206,6 +206,36 @@ end
         self.assertFalse((checkout / '.git/FETCH_HEAD').exists())
         self.assertFalse(self.log.exists())
 
+    def test_nvim_update_does_not_replace_an_ignored_file(self):
+        upstream, checkout = self.nvim_update_fixture()
+        local = checkout / 'lua/local.lua'
+        local.write_text('-- private settings\n')
+        (checkout / '.git/info').mkdir(exist_ok=True)
+        (checkout / '.git/info/exclude').write_text('lua/local.lua\n')
+        self.assertEqual(self.git(checkout, 'status', '--porcelain').stdout, '')
+        (upstream / 'lua/local.lua').write_text('-- upstream\n')
+        self.git(upstream, 'add', 'lua/local.lua')
+        self.git(upstream, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                 'commit', '-qm', 'Add conflicting file')
+        head = self.git(checkout, 'rev-parse', 'HEAD').stdout
+        result = self.run_function('update_nvim', self.user)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(local.read_text(), '-- private settings\n')
+        self.assertEqual(self.git(checkout, 'rev-parse', 'HEAD').stdout, head)
+        self.assertFalse(self.log.exists())
+
+    def test_nvim_update_ignores_fetch_head_from_another_fetch(self):
+        upstream, checkout = self.nvim_update_fixture()
+        self.env.update(REAL_GIT=shutil.which('git'))
+        self.command('git', '''
+"$REAL_GIT" "$@"
+if [[ ${3:-} == fetch ]]; then
+  "$REAL_GIT" -C "$2" rev-parse HEAD > "$2/.git/FETCH_HEAD"
+fi''')
+        result = self.run_function('update_nvim', self.user)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.git(checkout, 'rev-parse', 'HEAD').stdout, self.git(upstream, 'rev-parse', 'HEAD').stdout)
+
     def test_nvim_update_does_not_merge_diverged_commits(self):
         _, checkout = self.nvim_update_fixture()
         (checkout / 'lua/options.lua').write_text('return {local_options = true}\\n')
@@ -231,31 +261,49 @@ end
         self.assertEqual(self.log.read_text().splitlines(), ['restore', 'restore', 'update-parsers'])
 
     @unittest.skipUnless(shutil.which('nvim'), 'Neovim is not installed yet')
-    def test_nvim_detects_a_silent_checkout_failure_and_restores_only_mismatches(self):
+    def test_nvim_retries_only_incomplete_clones_and_protects_older_configs(self):
         config = self.root / 'config/nvim'
         config.mkdir(parents=True)
         lockfile = config / 'lazy-lock.json'
         pins = '{"new":{"commit":"wanted"},"ready":{"commit":"ready"}}'
         lockfile.write_text(pins)
         (config / 'init.lua').write_text("""
-local current = "wrong"
+local current = vim.env.CURRENT or "wrong"
+local dir = vim.fn.stdpath("data") .. "/lazy/new"
+vim.fn.mkdir(dir .. "/.git", "p")
+local options = {lockfile = vim.fn.stdpath("config") .. "/lazy-lock.json", headless = {process = true}}
+local lock = {_loaded = true}
+package.loaded["lazy.core.config"] = {options = options}
+package.loaded["lazy.manage.lock"] = lock
+local function write_actual(action)
+  vim.api.nvim_exec_autocmds("User", {pattern = action .. "Pre"})
+  assert(not options.headless.process and not lock._loaded)
+  assert(vim.json.decode(vim.fn.readfile(options.lockfile)[1]).new.commit == "wanted")
+  vim.fn.writefile({"{}"}, options.lockfile)
+  lock._loaded = true
+end
+-- Older configs may install plugins during init and rewrite pins even on a failed restore.
+write_actual("LazyInstall")
 package.preload["lazy"] = function()
   return {
     plugins = function()
       return {
-        {name = "new", dir = "new", _ = {cloned = vim.env.NEW_CLONE == "1"}},
+        {name = "new", dir = dir, _ = {cloned = vim.env.NEW_CLONE == "1"}},
         {name = "ready", dir = "ready", _ = {}},
       }
     end,
     install = function() end,
     restore = function(opts)
       assert(opts.wait and opts.lockfile and vim.deep_equal(opts.plugins, {"new"}))
+      write_actual("LazyRestore")
+      if vim.env.FAIL_RESTORE then error("restore interrupted") end
+      assert(not vim.env.NO_RESTORE, "existing plugin was changed")
       current = "wanted"
     end
   }
 end
 package.preload["lazy.manage.git"] = function()
-  return {info = function(dir) return {commit = dir == "new" and current or dir} end}
+  return {info = function(path) return {commit = path == dir and current or path} end}
 end
 package.preload["lazy.manage.checker"] = function()
   return {has_errors = function() return false end}
@@ -264,11 +312,29 @@ end
         self.env.update(XDG_STATE_HOME=str(self.root / 'state'), XDG_CACHE_HOME=str(self.root / 'cache'))
         args = ('install_nvim_plugins', config.parent, self.root / 'data')
         # An existing checkout can be intentionally ahead of the pin.
+        marker = self.root / 'data/nvim/lazy/new/.git/macbook-nix-pending'
+        self.env['NO_RESTORE'] = '1'
         self.assertEqual(self.run_function(*args).returncode, 0)
         self.env['NEW_CLONE'] = '1'
         failed = self.run_function(*args)
         self.assertNotEqual(failed.returncode, 0)
         self.assertIn('differ from lazy-lock.json: new', failed.stderr)
+        self.assertEqual(marker.read_text().strip(), 'wrong')
+        del self.env['NEW_CLONE'], self.env['NO_RESTORE']
+        self.env['FAIL_RESTORE'] = '1'
+        interrupted = self.run_function(*args)
+        self.assertNotEqual(interrupted.returncode, 0)
+        self.assertIn('restore interrupted', interrupted.stderr)
+        self.assertEqual(lockfile.read_text(), pins)
+        del self.env['FAIL_RESTORE']
+        retried = self.run_function(*args)
+        self.assertEqual(retried.returncode, 0, retried.stderr)
+        self.assertFalse(marker.exists())
+        marker.write_text('wrong\n')
+        self.env.update(CURRENT='my-commit', NO_RESTORE='1')
+        self.assertEqual(self.run_function(*args).returncode, 0)
+        self.assertFalse(marker.exists())
+        del self.env['NO_RESTORE']
         restored = self.run_function(*args, 'restore')
         self.assertEqual(restored.returncode, 0, restored.stderr)
         self.assertEqual(lockfile.read_text(), pins)

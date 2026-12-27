@@ -91,7 +91,7 @@ Linked files are read-only. Setup moves replaced files into unique adjacent back
 
 New apps can create configs normally. To include one in this setup, copy its config into `.config/APP/`, add an installation rule in `home/runtime-configs.nix`, and add the new file to Git. Keep caches, history, keys, and app data out of the repository.
 
-`make setup` and `make plugins` clone Neovim config into `~/.config/nvim`, or `$XDG_CONFIG_HOME/nvim` when set. An existing plain config folder receives only `.git`: its files, edits, and deletions are preserved. Existing clones keep their branch and remotes. Repeated setup keeps local changes and installed plugin versions. The current Neovim config uses a temporary copy of `lazy-lock.json` during setup so local plugin versions cannot overwrite the pins. Older configs can still rewrite the lockfile. `make switch` does not manage Neovim.
+`make setup` and `make plugins` clone Neovim config into `~/.config/nvim`, or `$XDG_CONFIG_HOME/nvim` when set. An existing plain config folder receives only `.git`. Its files, edits, and deletions are preserved. Existing clones keep their branch and remotes. Repeated setup keeps installed plugin versions and retries incomplete checkouts from the previous installation. The installer redirects Lazy writes to a temporary copy of `lazy-lock.json` before loading the config, including older versions. `make switch` does not manage Neovim.
 
 Run `make nvim-update` from macbook-nix to update only Neovim. The Nix app checks that the checkout has a branch and no local changes, fetches that branch from `origin`, and fast-forwards it. It restores mismatched plugins from `lazy-lock.json`, verifies the revisions and starts a fresh Neovim process for parser installation. Restart your open sessions afterwards. Both this command and `make plugins` target the `nvim` app even if your shell sets a different `NVIM_APPNAME`.
 
@@ -106,7 +106,7 @@ git commit -m "fix(nvim): adjust editor settings"
 git push
 ```
 
-For a manual update, use `git pull --ff-only` in the same folder, run `:Lazy restore` and restart Neovim. Initial cloning uses HTTPS. New or adopted checkouts store an HTTPS fetch URL and an SSH push URL. Use your normal GitHub SSH authentication for pushes.
+For a manual update, use `git pull --ff-only` in the same folder. Start a fresh Neovim process with the updated config, run `:Lazy restore` there and restart when it finishes. Initial cloning uses HTTPS. New or adopted checkouts store an HTTPS fetch URL and an SSH push URL. Use your normal GitHub SSH authentication for pushes.
 
 ## Finish manually
 
