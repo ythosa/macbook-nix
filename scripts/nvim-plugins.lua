@@ -65,8 +65,12 @@ local function retry_checkout(plugin, info, marker)
         return failed == info.commit
     end
 
-    -- Startup stopped before we could record a SHA. Only resume a pristine clone.
-    return info.branch and info.commit == git.ref(plugin.dir, "remotes/origin", info.branch)
+    -- Startup stopped before we recorded a SHA. Resume only on the original branch tip.
+    if not info.branch or info.branch ~= git.get_branch(plugin) then
+        return false
+    end
+
+    return info.commit == git.ref(plugin.dir, "remotes/origin", info.branch)
 end
 
 local function select_plugin(plugin)

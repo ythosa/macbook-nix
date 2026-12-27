@@ -288,6 +288,7 @@ class PluginSetupTests(unittest.TestCase):
 
         del self.env['FAIL_CHECKOUT']
         del self.env['INTERRUPT_INIT']
+        self.env['CHECKOUT_BRANCH'] = 'another-branch'
         self.plugin_head.write_text('local commit')
 
         retried = self.install_nvim()

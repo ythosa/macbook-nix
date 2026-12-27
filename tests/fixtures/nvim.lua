@@ -36,11 +36,14 @@ package.loaded["lazy.core.config"] = { options = options }
 package.loaded["lazy.manage.git"] = {
     info = function(dir)
         assert(dir == plugin.dir)
-        return { commit = revision(), branch = "main" }
+        return { commit = revision(), branch = vim.env.CHECKOUT_BRANCH or "main" }
+    end,
+    get_branch = function()
+        return "main"
     end,
     ref = function(dir, remote, branch)
-        assert(dir == plugin.dir and remote == "remotes/origin" and branch == "main")
-        return "wrong"
+        assert(dir == plugin.dir and remote == "remotes/origin")
+        return branch == "main" and "wrong" or "local commit"
     end,
     get_origin = function()
         return vim.env.PLUGIN_ORIGIN or plugin.url
