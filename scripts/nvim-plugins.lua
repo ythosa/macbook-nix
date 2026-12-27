@@ -2,32 +2,38 @@ local action = arg[1]
 local config = vim.fn.stdpath "config"
 local lockfile = config .. "/lazy-lock.json"
 local scratch = vim.fn.tempname()
-local pending = vim.fn.stdpath "state" .. "/lazy/pending-checkouts.json"
-
-local function read_json(path)
-    if vim.fn.filereadable(path) == 0 then
-        return {}
-    end
-
-    return vim.json.decode(table.concat(vim.fn.readfile(path), "\n"))
-end
+local root = vim.fn.stdpath "data" .. "/lazy/"
 
 -- Older configs may install plugins during startup and rewrite the lockfile.
+local pins = {}
 if vim.fn.filereadable(lockfile) == 1 then
     assert(vim.uv.fs_copyfile(lockfile, scratch))
+    pins = vim.json.decode(table.concat(vim.fn.readfile(scratch), "\n"))
 end
 
-local pins = read_json(scratch)
-local retries = read_json(pending)
-local missing = {}
+-- A clone loses Lazy's .cloning marker before checkout. Keep our own marker
+-- beside the clone until its pinned revision has been verified.
+local fresh = {}
 
-if action == "install" then
-    local root = vim.fn.stdpath "data" .. "/lazy/"
+local function begin_install()
+    vim.fn.mkdir(root, "p")
 
     for name in pairs(pins) do
         local dir = root .. name
-        missing[name] = not vim.uv.fs_stat(dir) or vim.fn.filereadable(dir .. ".cloning") == 1
+        local marker = dir .. ".pin-pending"
+        local previous = dir .. "/.git/macbook-nix-pending"
+
+        if not vim.uv.fs_stat(dir) or vim.uv.fs_stat(dir .. ".cloning") then
+            fresh[name] = true
+            assert(vim.fn.writefile({}, marker) == 0)
+        elseif vim.fn.filereadable(previous) == 1 then
+            assert(vim.uv.fs_rename(previous, marker))
+        end
     end
+end
+
+if action == "install" then
+    begin_install()
 else
     assert(not vim.tbl_isempty(pins), "Cannot restore Neovim plugins without lazy-lock.json")
 end
@@ -49,26 +55,59 @@ dofile(config .. "/init.lua")
 local lazy = require "lazy"
 local git = require "lazy.manage.git"
 
-local function revision(plugin)
-    return (git.info(plugin.dir) or {}).commit
+local function retry_checkout(plugin, info, marker)
+    if fresh[plugin.name] or not info.commit then
+        return true
+    end
+
+    local failed = vim.fn.readfile(marker)[1]
+    if failed then
+        return failed == info.commit
+    end
+
+    -- Startup stopped before we could record a SHA. Only resume a pristine clone.
+    return info.branch and info.commit == git.ref(plugin.dir, "remotes/origin", info.branch)
 end
 
-local function needs_restore(plugin)
-    local pin = pins[plugin.name]
-    if not pin then
+local function select_plugin(plugin)
+    if not pins[plugin.name] then
         return false
     end
 
-    local current = revision(plugin)
-    local retry = current and retries[plugin.dir] == current
+    if action ~= "install" then
+        return true
+    end
 
-    return current ~= pin.commit and (action ~= "install" or missing[plugin.name] or retry)
+    local marker = plugin.dir .. ".pin-pending"
+    if vim.fn.filereadable(marker) == 0 then
+        return false
+    end
+
+    local info = git.info(plugin.dir) or {}
+    if not retry_checkout(plugin, info, marker) then
+        return false
+    end
+
+    if info.commit and info.commit ~= pins[plugin.name].commit then
+        local tmp = marker .. "." .. vim.fn.getpid()
+        assert(vim.fn.writefile({ info.commit }, tmp) == 0)
+        assert(vim.uv.fs_rename(tmp, marker))
+    end
+
+    return true
+end
+
+local function mismatched(plugin)
+    local info = git.info(plugin.dir)
+
+    return not info or info.commit ~= pins[plugin.name].commit
 end
 
 local function restore(plugins)
     local names = {}
 
     for _, plugin in ipairs(plugins) do
+        assert(git.info(plugin.dir), "Neovim plugin clone failed: " .. plugin.name)
         assert(git.get_origin(plugin.dir) == plugin.url, "Unexpected plugin origin: " .. plugin.name)
 
         -- A startup install may have replaced Lazy's in-memory target.
@@ -80,38 +119,43 @@ local function restore(plugins)
 end
 
 local function verify(plugins)
-    local failed, incomplete = {}, {}
+    local failed = {}
 
     for _, plugin in ipairs(plugins) do
-        table.insert(failed, plugin.name)
-        incomplete[plugin.dir] = revision(plugin)
-    end
-
-    -- Retry failed checkouts only until the user selects a different revision.
-    if action == "install" and not vim.tbl_isempty(incomplete) then
-        vim.fn.mkdir(vim.fs.dirname(pending), "p")
-        assert(vim.fn.writefile({ vim.json.encode(incomplete) }, pending) == 0)
-    elseif #failed == 0 and vim.uv.fs_stat(pending) then
-        assert(vim.uv.fs_unlink(pending))
+        if mismatched(plugin) then
+            table.insert(failed, plugin.name)
+        end
     end
 
     assert(#failed == 0, "Neovim plugins differ from lazy-lock.json: " .. table.concat(failed, ", "))
     assert(vim.v.errmsg == "", vim.v.errmsg)
     assert(not require("lazy.manage.checker").has_errors(), "Neovim plugin installation failed")
+
+    -- Lockfiles can also list disabled plugins that Lazy never installs.
+    for name in pairs(pins) do
+        local marker = root .. name .. ".pin-pending"
+        if vim.uv.fs_stat(marker) then
+            assert(vim.uv.fs_unlink(marker))
+        end
+    end
 end
 
 if action == "install" then
     lazy.install { wait = true, show = false, clear = false, lockfile = true }
 end
 
-local changed = vim.tbl_filter(needs_restore, lazy.plugins())
+local selected = vim.tbl_filter(select_plugin, lazy.plugins())
+local changed = vim.tbl_filter(mismatched, selected)
+
 if #changed > 0 and action ~= "update-parsers" then
     restore(changed)
-    changed = vim.tbl_filter(needs_restore, lazy.plugins())
 end
 
-verify(changed)
+verify(selected)
 
-if action ~= "restore" and vim.fn.exists ":TSInstallConfigured" == 2 then
-    vim.cmd.TSInstallConfigured { bang = action == "update-parsers" }
+if action == "update-parsers" then
+    assert(vim.fn.exists ":TSInstallConfigured" == 2, "Update the Neovim config to provide :TSInstallConfigured")
+    vim.cmd.TSInstallConfigured { bang = true }
+elseif action == "install" and vim.fn.exists ":TSInstallConfigured" == 2 then
+    vim.cmd.TSInstallConfigured()
 end

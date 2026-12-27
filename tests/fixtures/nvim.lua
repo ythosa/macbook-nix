@@ -36,7 +36,11 @@ package.loaded["lazy.core.config"] = { options = options }
 package.loaded["lazy.manage.git"] = {
     info = function(dir)
         assert(dir == plugin.dir)
-        return { commit = revision() }
+        return { commit = revision(), branch = "main" }
+    end,
+    ref = function(dir, remote, branch)
+        assert(dir == plugin.dir and remote == "remotes/origin" and branch == "main")
+        return "wrong"
     end,
     get_origin = function()
         return vim.env.PLUGIN_ORIGIN or plugin.url
@@ -94,3 +98,7 @@ if vim.fn.filereadable(head) == 0 then
 end
 
 write_actual "LazyInstall"
+
+if vim.env.INTERRUPT_INIT then
+    error "startup interrupted"
+end
